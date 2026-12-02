@@ -1,6 +1,6 @@
 # Changelog
 
-Every release is a git tag (`v1.6.2`, `v1.6.1`, `v1.6.0`, `v1.5.0`, `v1.4.0`, `v1.3.0`, `v1.2.1`, `v1.2.0`, ...) on `main`. Each change arrives as a pull request whose
+Every release is a git tag (`v1.6.3`, `v1.6.2`, `v1.6.1`, `v1.6.0`, `v1.5.0`, `v1.4.0`, `v1.3.0`, `v1.2.1`, `v1.2.0`, ...) on `main`. Each change arrives as a pull request whose
 commits are kept, so `git log` shows what changed and when.
 
 ## How to go back to an earlier version
@@ -23,6 +23,32 @@ git push
 Run folders keep their own frozen copy of the scripts, so going back never changes a finished run.
 To use a new `campaign.py` in an old run folder, copy it into `<run>/scripts/` (the old copy can be put back the
 same way). Single runs freeze their scripts the same way (`<single run>/scripts/`).
+
+## 1.6.3 (2026-12-02) - free energies of large cells: no more `BrokenProcessPool`
+
+On a 324-atom cell (e.g. `Ce_21.3`) the campaign's free-energy step printed, for many structures,
+`FAILED: worker crashed: BrokenProcessPool: A process in the process pool was terminated abruptly`.
+Cause: out of memory. phonopy's `run_mesh` builds the dynamical matrices of all irreducible q-points in one array
+(n_q x 3N x 3N complex numbers): 0.84 GB per job for 96 atoms, 2.2 GB for 324, ~5.5 GB for 768, times one job
+per core. When the out-of-memory killer stopped one worker, Python's process pool broke and every structure still
+running or waiting was written as FAILED.
+* `batch_free_energy.py`:
+  * `run_mesh_lowmem`: the same q-point mesh, diagonalised a few q-points at a time (at most ~128 MB of
+    matrices). Frequencies and F are bit-identical to `run_mesh` (checked for c, t, oIII, m and several cell
+    shapes, mock and real calorine). Peak memory per job: 96 atoms 0.84 -> 0.27 GB, 324 atoms 2.2 -> 0.37 GB,
+    768 atoms ~5.5 -> 0.76 GB. Also used by `single_runs.py`.
+  * `--jobs` is capped by memory: need per structure estimated from the largest phonon supercell
+    (`--mem-per-job GB` to set it, `0` = no limit), available memory from the cgroup / SLURM (`--mem`) or free
+    memory. The first output line says when it lowers `--jobs`.
+  * The default `--jobs` counts the cores this job may use (SLURM / taskset), not all cores of the node.
+  * A crashed worker no longer fails the run: structures that never started are queued again, the ones that
+    were running are retried in a new pool with half the workers. Only a structure that kills its worker while
+    running alone is FAILED, with the reason in `note` (signal; SIGKILL = probably out of memory, with what to do).
+    Re-running the same command retries FAILED rows as before.
+* Mapping (`map_fluorite.py`, `batch_map.py`) checked as well: not memory hungry (2160 atoms: 0.45 GB); unchanged.
+* Tests: `tests/test_pool_recovery.py` (new, ~20 s); the mock calculator can kill its process
+  (`MOCK_NEP_KILL`, `MOCK_NEP_KILL_ONCE`) to simulate the out-of-memory killer.
+* Revert: `git checkout v1.6.2` (or `git revert -m 1 <merge commit of the 1.6.3 PR>`).
 
 ## 1.6.2 (2026-11-27) - faster, visible mapping in `campaign.py prepare`
 

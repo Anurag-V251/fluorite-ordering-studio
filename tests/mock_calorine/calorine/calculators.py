@@ -20,6 +20,17 @@ class CPUNEP(Calculator):
         fail = os.environ.get("MOCK_NEP_FAIL")                 # "6" or "6,16": structures with that many Ce fail
         if fail and str(int((sym == "Ce").sum())) in fail.split(","):
             raise RuntimeError("mock NEP failure (MOCK_NEP_FAIL)")
+        kill = os.environ.get("MOCK_NEP_KILL")
+        if kill and str(int((sym == "Ce").sum())) in kill.split(","):
+            once = os.environ.get("MOCK_NEP_KILL_ONCE")
+            mark = None
+            if once:
+                mark = os.path.join(once, f"killed_Ce{int((sym == 'Ce').sum())}")
+            if mark is None or not os.path.exists(mark):
+                if mark:
+                    open(mark, "w").close()
+                import signal
+                os.kill(os.getpid(), signal.SIGKILL)
         f = self.atoms.get_scaled_positions(wrap=False)
         if self.ref is None or len(self.ref) != len(f):        # wells fixed when first used
             self.ref = f.copy()

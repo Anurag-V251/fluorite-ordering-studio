@@ -33,12 +33,15 @@ echo "== 5. free energies"
 if [ -n "${NEP:-}" ] && python -c "import calorine, phonopy" 2>/dev/null; then
   python "$S/batch_free_energy.py" Ce_18.75 --nep "$NEP" --T 300 --glob 'POSCAR_000[12]*' --jobs 2 --out real_test.csv
 fi
+if python -c "import ase, phonopy" 2>/dev/null; then        # crashed workers / low-memory mesh (mock NEP)
+  python -W ignore "$ROOT/tests/test_pool_recovery.py" | tail -1
+fi
 python "$ROOT/tests/make_test_inputs.py" fake-csv Ce_18.75 300
 
 echo "== 6. plots"
-python "$S/plot_free_energy.py" Ce_18.75/free_energy_300K.csv --bootstrap 10 --formats png | grep -E "peak|wrote" | head -8
-python "$S/plot_cell_annotations.py" Ce_18.75/free_energy_300K.csv --bootstrap 10 --formats png | head -6
-python "$S/plot_cell_distributions.py" Ce_18.75/free_energy_300K.csv --bootstrap 10 --formats png | head -6
+python "$S/plot_free_energy.py" Ce_18.75/free_energy_300K.csv --bootstrap 10 --formats png | grep -E "peak|wrote" | sed -n 1,8p
+python "$S/plot_cell_annotations.py" Ce_18.75/free_energy_300K.csv --bootstrap 10 --formats png | sed -n 1,6p
+python "$S/plot_cell_distributions.py" Ce_18.75/free_energy_300K.csv --bootstrap 10 --formats png | sed -n 1,6p
 
 echo
 echo "SMOKE TEST PASSED - outputs in $W (energies are placeholders)"

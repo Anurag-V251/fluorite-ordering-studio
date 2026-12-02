@@ -55,7 +55,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from batch_free_energy import auto_supercell, parse_title  # noqa: E402  (same folder, same conventions)
+from batch_free_energy import auto_supercell, parse_title, run_mesh_lowmem  # noqa: E402  (same folder, same conventions)
 
 TASKS = ("relax", "harmonic", "xrd", "plot")
 THERMO_COLS = ["T_K", "E_static_eV_atom", "F_vib_eV_atom", "F_total_eV_atom", "U_vib_eV_atom",
@@ -164,7 +164,7 @@ def harmonic(atoms, a, temps):
     from calorine.tools import get_force_constants
     sc = a.supercell or auto_supercell(np.array(atoms.cell), a.min_length)
     phonon = get_force_constants(atoms, atoms.calc, sc)
-    mesh = phonon.run_mesh(a.mesh)
+    mesh = run_mesh_lowmem(phonon, a.mesh)
     freqs = np.asarray(mesh.frequencies)
     grid = sorted(set([0.0] + list(temps)))                      # T = 0 gives the zero-point energy
     tp = phonon.run_thermal_properties(temperatures=grid)
