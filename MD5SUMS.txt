@@ -1,6 +1,6 @@
-6b2e60d5a71313eb1d0be0ebe0646929  CHANGELOG.md
-73b49a1f3c0da2b81d5a3dff684a9530  README.md
-14281dab2ffbe14ab16e6efed39453f9  README_scripts.md
+5622f226033b23162f389ecc9ce053f1  CHANGELOG.md
+384e8c296730c9b321b210e7d37d3ee2  README.md
+c51222ffa9326c66603038a701583766  README_scripts.md
 5e80a4771216b32c5df8f6be2c51c028  connect_cluster.sh
 7179a7cf60cd88c557ac2dfe0de1194c  examples/campaign.toml
 4288ff7da6ffbeae79e3fa4d5dfb075f  examples/run_pipeline.sh
@@ -9,7 +9,7 @@ fbee67546f8452b489b9cf83b5c842a0  refs/POSCAR_c
 b20426950fedbd2d0a81e9ccc7381a4d  refs/POSCAR_oIII
 287190624b811f1d38484aa3fcf78cd9  refs/POSCAR_t
 3cc5ccb9109da747c08a227a5203b8a6  requirements.txt
-365832ac9c6f4a3f7bb6a6a1bd5cb0a5  scripts/batch_free_energy.py
+413700de5f4428c7ddf3fe553b03b933  scripts/batch_free_energy.py
 023557a40441b5e5e1ebe7f1e8f7e459  scripts/batch_map.py
 d62f6fadcc07bb101cfa9613f27bae08  scripts/campaign.py
 b73f7c33447330263d7bea1d2fa2fec6  scripts/compare_ordering.py
@@ -25,7 +25,7 @@ ec70a0c1243deec43398cfa41520ac7f  scripts/plot_cell_distributions.py
 27a185cc30bf4b7f5c1984a4bb39445a  scripts/plot_free_energy.py
 598bacf105973ea67964c3d960a522f4  scripts/plot_harmonic_compare.py
 f1adb4ac84570ac28c160d53f5efab73  scripts/rerun_flagged.py
-6cbeccf0f313384a1350ef14e5f79e37  scripts/single_runs.py
+5a6534695956e402149011e1d52a0340  scripts/single_runs.py
 5686e27dbfe29a56dd8b9e79e1ad1517  scripts/thermal_harmonic_nep.py
 0c40e1678af602de6f5196431ac9f99a  scripts/transform_set.py
 5f577364b4b2100f16af92f5b3936925  scripts/wc_sro.py
@@ -62,7 +62,7 @@ aedac9c85c151e16bf83fd1ddff2ea51  studio/modules/tool_transform.toml
 f9e3d7fb50b22717f23dfc4ae9da155d  studio/modules/tool_wc.toml
 b075a4ed6442366bf4bf8781f7b59d97  studio/modules/tool_xrd.toml
 184c0aab7824360e45b5ada6aa48e831  studio/runner.py
-d7cce0ef53f16b8d4144ff5c23926451  studio/runs.py
+ab10855ad22dc5db62e0974b69ab1c41  studio/runs.py
 4751855e304894df70545c20009f4dc9  studio/scan.py
 0e42dcb51f5c3f71348028203492d225  studio/server.py
 3949784eaa02594fe7aeb979810aa01e  studio/single.py
@@ -71,6 +71,8 @@ dad44923c163c0e6cbe1e5f736510542  studio/state.py
 0602af1de92fbd28b87097e11f8b1145  studio/static/core.js
 cff697982f134bf54e32f4a0ac933f00  studio/static/index.html
 b7f89aa752869c4a885342f4606375a1  studio/static/pages/10_results.js
+7d49c01c28247a8c6aa7a4144d747151  studio/static/pages/11_structures.js
+e56742fcac3fa393a23d884a4ad499f1  studio/static/pages/16_newrun.js
 53d37ac9329d4f2726194d79d94be6e6  studio/static/pages/20_plots.js
 ad878b3fd1e39d398d8025c67a876ae5  studio/static/pages/22_single.js
 966d95e2b542d7120aad41bcfb03c85b  studio/static/pages/25_xrd.js
@@ -82,12 +84,13 @@ fdcfe1b4b8113ed8f5eb867fc74e7089  studio/xrd.py
 6eeacdd1e576ffd3b4050bf925056816  tests/make_test_inputs.py
 49c45ff5e51dc4d0faeaf0dae00c3d0c  tests/make_xrd_mock.py
 b48ef8597d2895b145618bce24a2a0cb  tests/mock_calorine/calorine/__init__.py
-b58cd334b8513465b2ed3d69929d0ee0  tests/mock_calorine/calorine/calculators.py
+eab43d997cb2c9764cef21e8bc07e077  tests/mock_calorine/calorine/calculators.py
 398dec137cd43df0e23fe541cfe73efc  tests/mock_calorine/calorine/tools.py
-d1ff64867d9a70dd361d7e0aea911a91  tests/smoke_test.sh
+8d04627122a4cd8d5d5aa063cd5f48a5  tests/smoke_test.sh
 458569c56e493c371610ad5b8a1c8134  tests/test_batch_map.sh
 167ef97d57c570485dc671ceaa207cfc  tests/test_campaign.sh
 ea3a06e8e99d269b947cca20b687a71d  tests/test_formation_ref.py
+8844be6fec565329cfff1af5271aef5d  tests/test_pool_recovery.py
 49a2cf3754fd4f9ea8826314f817be93  tests/test_single_runs.py
 5991d7cf46beeb1872e446789c06fbcb  tests/test_single_ui.js
 e1c43fcb8dcf9f852cbf2d3a883d32ef  tests/test_studio.py

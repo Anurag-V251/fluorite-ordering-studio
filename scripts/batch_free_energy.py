@@ -28,6 +28,13 @@ Output  (default  <folder>/free_energy_<T>K.csv), one row per structure:
   if it is above --fmax after --steps steps.  Such rows are kept but should not be trusted.
 * Phonon supercell: by default the smallest repeat with every cell width >= --min-length
   (10 Å), since a fixed 5x5x5 of a 96-atom cell would be 12000 atoms.
+* Memory (large cells): the q-point mesh is diagonalised a few q-points at a time (run_mesh_lowmem, same
+  numbers as phonopy's run_mesh): ~0.4 GB per job for 324 atoms instead of 2.2 GB.  --jobs is lowered
+  automatically when that many jobs would not fit in the memory of the job (SLURM --mem, cgroup limit or
+  free memory; --mem-per-job GB to set the need yourself, 0 = no limit).
+* Crashed workers: if a worker process is killed (out-of-memory killer, segfault), the structures that were
+  running or waiting are retried in a new pool with half the workers; only a structure that kills its worker
+  while running ALONE is written as FAILED, with the reason (e.g. SIGKILL = probably out of memory).
 """
 from __future__ import annotations
 
@@ -87,6 +94,102 @@ def auto_supercell(cell: np.ndarray, min_length: float) -> list[int]:
     return [max(1, int(np.ceil(min_length / w - 1e-6))) for w in widths]
 
 
+# --------------------------------------------------------------------------- memory
+MESH_CHUNK_BYTES = 128 * 2 ** 20          # dynamical matrices held at once by run_mesh_lowmem
+
+
+def run_mesh_lowmem(phonon, mesh, chunk_bytes: int = MESH_CHUNK_BYTES):
+    """phonon.run_mesh(mesh) with bounded memory; returns the same Mesh object, same frequencies.
+
+    Recent phonopy builds the dynamical matrices of ALL irreducible q-points in one array
+    (n_q x 3N x 3N complex): 2 GB for a 324-atom cell with mesh 100, which kills parallel workers
+    (out of memory -> BrokenProcessPool).  Here the q-points of the same mesh are diagonalised a few
+    at a time and the frequencies put into the mesh, so thermal properties / DOS work as before.
+    """
+    phonon.init_mesh(mesh)
+    m = phonon.mesh
+    if not hasattr(m, "_frequencies"):                      # unknown phonopy layout: plain run_mesh
+        return phonon.run_mesh(mesh)
+    q = np.asarray(m.qpoints, dtype=float)
+    nb = 3 * len(phonon.primitive)
+    step = max(1, int(chunk_bytes // (2 * 16 * nb * nb)))  # dynamical matrix + eigen workspace
+    freqs = np.empty((len(q), nb), dtype="double")
+    for i in range(0, len(q), step):
+        res = phonon.run_qpoints(q[i:i + step])
+        f = getattr(res, "frequencies", None)
+        if f is None:                                        # phonopy < 2.x API: run_qpoints returns None
+            f = phonon.get_qpoints_dict()["frequencies"]
+        freqs[i:i + step] = np.asarray(f, dtype="double")
+    m._frequencies = freqs
+    return m
+
+
+def estimate_job_gb(n_atoms_phonon: int) -> float:
+    """peak memory of one worker for an n-atom phonon supercell, GB, incl. a 30 % margin.
+    Measured peaks (calorine 4.1, phonopy 4.13, 1 thread, with run_mesh_lowmem): 96 atoms 0.27 GB,
+    324 atoms 0.37 GB, 768 atoms 0.76 GB  (~0.27 GB + 8.6e-7 GB x N^2: force constants, displaced cells)."""
+    n = max(1, int(n_atoms_phonon))
+    return 1.3 * (0.27 + 8.6e-7 * n * n)
+
+
+def available_memory_gb() -> tuple[float | None, str]:
+    """memory this job may use: cgroup limit (SLURM --mem), SLURM env, else MemAvailable"""
+    cands = []
+    for f in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            v = Path(f).read_text().strip()
+            if v.isdigit() and int(v) < 2 ** 60:
+                cands.append((int(v) / 1e9, f"cgroup limit {f}"))
+        except OSError:
+            pass
+    try:                                                     # cgroup v2 of this process (SLURM job step)
+        rel = [ln.split("::", 1)[1] for ln in Path("/proc/self/cgroup").read_text().split("\n") if "::" in ln]
+        if rel:
+            p = Path("/sys/fs/cgroup") / rel[0].lstrip("/")
+            for d in [p, *p.parents]:
+                f = d / "memory.max"
+                if f.is_file():
+                    v = f.read_text().strip()
+                    if v.isdigit():
+                        cands.append((int(v) / 1e9, f"cgroup limit {f}"))
+                if d == Path("/sys/fs/cgroup"):
+                    break
+    except OSError:
+        pass
+    mpn = os.environ.get("SLURM_MEM_PER_NODE")
+    if mpn and mpn.isdigit():
+        cands.append((int(mpn) / 1024, "SLURM_MEM_PER_NODE"))
+    mpc, cpn = os.environ.get("SLURM_MEM_PER_CPU"), os.environ.get("SLURM_CPUS_ON_NODE")
+    if mpc and mpc.isdigit() and cpn and cpn.isdigit():
+        cands.append((int(mpc) * int(cpn) / 1024, "SLURM_MEM_PER_CPU x SLURM_CPUS_ON_NODE"))
+    try:
+        for ln in Path("/proc/meminfo").read_text().split("\n"):
+            if ln.startswith("MemAvailable:"):
+                cands.append((int(ln.split()[1]) / 2 ** 20 * 1.073741824, "free memory (MemAvailable)"))
+    except OSError:
+        pass
+    return min(cands) if cands else (None, "unknown")
+
+
+def usable_cores() -> int:
+    """cores this process may run on (SLURM / taskset), not all cores of the node"""
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
+def phonon_atoms(path: Path, supercell, min_length: float) -> int:
+    """atoms in the phonon supercell of one POSCAR (unrelaxed cell; relaxation changes it only slightly)"""
+    lines = path.read_text().split("\n")
+    scale = float(lines[1].split()[0])
+    cell = np.array([[float(x) for x in lines[i].split()[:3]] for i in (2, 3, 4)]) * (scale if scale > 0 else 1)
+    counts = lines[6].split() if not lines[5].split()[0].lstrip("+-").isdigit() else lines[5].split()
+    n = sum(int(c) for c in counts)
+    sc = supercell or auto_supercell(cell, min_length)
+    return n * int(np.prod(sc))
+
+
 # --------------------------------------------------------------------------- calculation
 def free_energy_at_T(path, nep_file, T, supercell, min_length, mesh, relax, fmax, fixed_cell,
                      relaxed_out, steps=2000):
@@ -126,7 +229,7 @@ def free_energy_at_T(path, nep_file, T, supercell, min_length, mesh, relax, fmax
 
     sc = supercell or auto_supercell(np.array(atoms.cell), min_length)
     phonon = get_force_constants(atoms, atoms.calc, sc)
-    mesh_result = phonon.run_mesh(mesh)
+    mesh_result = run_mesh_lowmem(phonon, mesh)
     # phonopy includes t_max; a 1 K window around T is enough
     tp = phonon.run_thermal_properties(t_min=T, t_max=T + 1.0, t_step=1.0)
     temps = np.asarray(tp.temperatures, dtype=float)
@@ -191,6 +294,130 @@ def describe(row: dict) -> str:
     return (f"F = {row['F_total_eV_atom']:.6f} eV/atom  (E0 {row['E_static_eV_atom']:.6f}, "
             f"Fvib {row['F_vib_eV_atom']:+.6f}), sc {row['phonon_supercell']}, imag {row['n_imaginary_modes']}"
             + ("  RELAX NOT CONVERGED" if row.get("relax_converged") is False else ""))
+
+
+# --------------------------------------------------------------------------- parallel runs that survive crashes
+_START_Q = None
+
+
+def _worker_init(q) -> None:
+    global _START_Q
+    _START_Q = q
+    try:                                   # die with the parent (scancel / kill must not leave orphans; Linux)
+        import ctypes
+        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, 15)              # PR_SET_PDEATHSIG, SIGTERM
+    except Exception:                      # noqa: BLE001  not Linux: nothing to do
+        pass
+
+
+def _run_tracked(job: dict) -> dict:
+    """run_one in a pool worker; tells the main process first which structure this worker started"""
+    if _START_Q is not None:
+        _START_Q.put((job["idx"], os.getpid()))
+    return run_one(job)
+
+
+def _signal_text(codes: list[int]) -> str:
+    import signal
+    out = []
+    for c in sorted(set(codes)):
+        if c < 0:
+            try:
+                out.append(f"killed by {signal.Signals(-c).name} (signal {-c})")
+            except ValueError:
+                out.append(f"killed by signal {-c}")
+        else:
+            out.append(f"exit code {c}")
+    return ", ".join(out) or "exit status unknown"
+
+
+def crash_note(codes: list[int], alone: bool, est_gb: float | None) -> str:
+    why = _signal_text(codes)
+    oom = (not codes) or any(c == -9 for c in codes)
+    txt = f"worker process {why}"
+    if alone:
+        txt += " while computing ONLY this structure"
+    if oom:
+        txt += ("; most likely out of memory (SIGKILL is what the out-of-memory killer sends; under SLURM the "
+                "job's .err file / `sacct` shows 'oom-kill')")
+        if est_gb:
+            txt += f"; estimated need ~{est_gb:.1f} GB for this structure"
+        txt += ": request more memory (--mem) or use fewer --jobs, or a smaller --mesh / --min-length"
+    return txt
+
+
+def run_parallel(work: list[dict], jobs: int, report, folder: Path, T: float) -> None:
+    """Compute all jobs in a spawn process pool.  When a worker dies (out of memory, segfault, ...) the
+    pool breaks and every unfinished future fails with BrokenProcessPool.  Then:
+    * structures that never started are simply queued again;
+    * structures that were running when it broke are retried, in a new pool with half the workers;
+    * a structure that kills its worker while it is the ONLY one running is reported FAILED (with why)."""
+    from concurrent.futures.process import BrokenProcessPool
+    ctx = mp.get_context("spawn")                                # fresh interpreters: safe with OpenMP
+    for i, job in enumerate(work):
+        job["idx"] = i
+    pending = list(work)
+    workers = jobs
+    while pending:
+        workers = max(1, min(workers, len(pending)))
+        q = ctx.Queue()
+        ex = ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=_worker_init, initargs=(q,))
+        futures = {ex.submit(_run_tracked, job): job for job in pending}
+        procs = list(getattr(ex, "_processes", {}).values())    # for the exit codes (best effort)
+        finished, broken = set(), False
+        for fut in as_completed(futures):
+            job = futures[fut]
+            try:
+                row = fut.result()
+            except BrokenProcessPool:
+                broken = True
+                continue
+            except Exception as exc:                             # noqa: BLE001  (e.g. a job that cannot be sent)
+                p = Path(job["path"])
+                row = {"file": str(p.relative_to(folder)), **parse_title(p), "status": "FAILED",
+                       "note": f"{type(exc).__name__}: {exc}"[:300], "T_K": T, "time_s": ""}
+            finished.add(job["idx"])
+            report(row)
+        started = set()
+        while True:
+            try:
+                idx, _pid = q.get(timeout=0.2)
+                started.add(idx)
+            except Exception:                                    # noqa: BLE001  queue empty
+                break
+        procs = procs or list(getattr(ex, "_processes", {}).values())
+        ex.shutdown(wait=True, cancel_futures=True)
+        q.close()
+        if not broken:
+            pending = [j for j in pending if j["idx"] not in finished]   # nothing left normally
+            if pending:                                          # should not happen; avoid an endless loop
+                for job in pending:
+                    p = Path(job["path"])
+                    report({"file": str(p.relative_to(folder)), **parse_title(p), "status": "FAILED",
+                            "note": "not run (pool stopped)", "T_K": T, "time_s": ""})
+            break
+        codes = [pr.exitcode for pr in procs if pr.exitcode not in (None, 0)]
+        left = [j for j in pending if j["idx"] not in finished]
+        running = [j for j in left if j["idx"] in started]
+        if workers == 1 and not running and left:                # start message lost: pool of 1 runs in order
+            running = left[:1]
+        if workers == 1:
+            for job in running:                                  # it was alone: this structure is the cause
+                p = Path(job["path"])
+                est = job.get("est_gb")
+                report({"file": str(p.relative_to(folder)), **parse_title(p), "status": "FAILED",
+                        "note": crash_note(codes, True, est)[:400], "T_K": T, "time_s": ""})
+            pending = [j for j in left if j not in running]
+            if pending:
+                print(f"!! retrying the other {len(pending)} structure(s), 1 at a time", flush=True)
+        else:
+            new = max(1, workers // 2)
+            print(f"!! a worker process died ({_signal_text(codes)}; "
+                  f"{'probably out of memory' if (not codes or -9 in codes) else 'see above'}). "
+                  f"{len(running)} structure(s) were running, {len(left) - len(running)} waiting: "
+                  f"retrying them with {new} parallel jobs instead of {workers}", flush=True)
+            workers = new
+            pending = left
 
 
 # --------------------------------------------------------------------------- CSV
@@ -267,10 +494,15 @@ def main() -> None:
     ap.add_argument("--out", help="CSV file (default <folder>/free_energy_<T>K.csv)")
     ap.add_argument("--skip-dirs", nargs="*", default=["relaxed"], help="sub-folders to ignore")
     ap.add_argument("--jobs", type=int, default=None,
-                    help="structures computed in parallel (default: number of cores // --threads)")
+                    help="structures computed in parallel (default: usable cores // --threads); lowered "
+                         "automatically when the memory is not enough for that many (see --mem-per-job)")
     ap.add_argument("--threads", type=int, default=1, help="BLAS/OpenMP threads per job (default 1)")
+    ap.add_argument("--mem-per-job", type=float, default=None, metavar="GB",
+                    help="memory one structure needs, to limit --jobs to what fits in the memory of the job "
+                         "(SLURM --mem / cgroup limit, else free memory); default: estimated from the largest "
+                         "phonon supercell; 0 = no limit")
     a = ap.parse_args()
-    jobs = a.jobs or max(1, (os.cpu_count() or 1) // a.threads)
+    jobs = a.jobs or max(1, usable_cores() // a.threads)
 
     folder = Path(a.folder)
     if not folder.is_dir():
@@ -294,13 +526,29 @@ def main() -> None:
     done = {r["file"] for r in read_done(csv_path) if r["status"] == "ok"}     # failed ones are retried
     todo = [p for p in files if str(p.relative_to(folder)) not in done]
     jobs = min(jobs, max(1, len(todo)))
+    est_gb = {}
+    for p in todo:
+        try:
+            est_gb[str(p)] = estimate_job_gb(phonon_atoms(p, a.supercell, a.min_length))
+        except (OSError, ValueError, IndexError):
+            pass
+    need = a.mem_per_job if a.mem_per_job is not None else max(est_gb.values(), default=0.0)
+    mem_msg = ""
+    if need > 0 and jobs > 1:
+        avail, src = available_memory_gb()
+        if avail:
+            fit = max(1, int(0.9 * avail / need))
+            if fit < jobs:
+                mem_msg = (f"\n  memory: {jobs} jobs x ~{need:.1f} GB would not fit in {avail:.0f} GB ({src}); "
+                           f"running {fit} jobs in parallel.  Ask for more memory (e.g. sbatch --mem) for more.")
+                jobs = fit
     print(f"{len(files)} structures in {folder} (incl. sub-folders), {len(files) - len(todo)} already done in "
           f"{csv_path.name}, {len(todo)} to do;  T = {T_tag} K,  relax = {a.relax},  "
-          f"{jobs} parallel jobs x {a.threads} thread(s)")
+          f"{jobs} parallel jobs x {a.threads} thread(s)" + mem_msg, flush=True)
 
     common = dict(folder=str(folder), nep=a.nep, T=a.T, supercell=a.supercell, min_length=a.min_length,
                   mesh=a.mesh, relax=a.relax, fmax=a.fmax, fixed_cell=a.fixed_cell, steps=a.steps)
-    work = [dict(common, path=str(p)) for p in todo]
+    work = [dict(common, path=str(p), est_gb=est_gb.get(str(p))) for p in todo]
 
     def report(n, row):
         append_row(csv_path, row)                                   # only the main process writes the CSV
@@ -315,19 +563,8 @@ def main() -> None:
         # limit threads in the workers BEFORE they start (they read these when importing numpy / NEP)
         for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
             os.environ[var] = str(a.threads)
-        ctx = mp.get_context("spawn")                                # fresh interpreters: safe with OpenMP
-        with ProcessPoolExecutor(max_workers=jobs, mp_context=ctx) as ex:
-            futures = {ex.submit(run_one, job): job for job in work}
-            for n, fut in enumerate(as_completed(futures), 1):
-                job = futures[fut]
-                try:
-                    row = fut.result()
-                except Exception as exc:                             # worker died (e.g. out of memory)
-                    p = Path(job["path"])
-                    row = {"file": str(p.relative_to(folder)), **parse_title(p), "status": "FAILED",
-                           "note": f"worker crashed: {type(exc).__name__}: {exc}"[:300], "T_K": a.T,
-                           "time_s": ""}
-                report(n, row)
+        counter = iter(range(1, len(work) + 1))
+        run_parallel(work, jobs, lambda row: report(next(counter), row), folder, a.T)
     if todo:
         print(f"\nwall time {time.time() - t_start:.0f} s for {len(todo)} structures")
 

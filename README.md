@@ -64,7 +64,7 @@ Update to the latest version (stop a running app first, or restart it after the 
 
 ```bash
 cd ~/fluorite-ordering-studio && git pull
-git checkout v1.6.2        # optional: go to a tagged release; `git checkout main` to come back
+git checkout v1.6.3        # optional: go to a tagged release; `git checkout main` to come back
 ```
 
 Run folders keep their own frozen copy of the scripts (`<run>/scripts/`), so a `git pull` never changes a
@@ -270,6 +270,12 @@ error. It needs Node and Playwright (`npm i playwright`); it is optional.
 * `scripts/map_fluorite.py` is the package version (md5 afb8ff11…). It differs from the validated one
   (7a6b3022…) only by the `--label` option and the title line, which `batch_map.py` needs. The geometry code
   is identical.
+
+## Changes in 1.6.3
+
+* Free energies of large cells no longer fail with `BrokenProcessPool`: each job needs ~6x less memory
+  (324 atoms: 2.2 -> 0.4 GB, same numbers), `--jobs` is capped to what fits in memory, and a crashed worker
+  no longer fails every pending structure (they are retried). Details: `CHANGELOG.md`.
 
 ## Changes in 1.6.2
 

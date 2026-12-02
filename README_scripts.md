@@ -97,6 +97,11 @@ python scripts/batch_free_energy.py Ce_18.75 --nep nep.txt --T 300 --relax --fma
 * `--jobs N` processes in parallel, each limited to `--threads` (default 1) BLAS/OpenMP threads; results are
   identical to a serial run. Phonon supercell: smallest repeat with every width ≥ `--min-length` (10 Å) unless
   `--supercell` is given. `--fixed-cell` relaxes positions only.
+* Large cells: about 0.4 GB per job for a 324-atom cell (1 GB for 768). `--jobs` is lowered automatically when
+  that many jobs do not fit in the job's memory (SLURM `--mem` / cgroup limit / free memory; the first output
+  line says so); `--mem-per-job GB` sets the need per structure yourself, `0` turns the limit off.
+* If a worker is killed (e.g. by the out-of-memory killer), the structures it took down are retried with half
+  the workers; a structure that crashes even when it runs alone is FAILED with the reason in `note`.
 * `scripts/thermal_harmonic_nep.py` is the original single-structure, full-F(T) script this is based on.
 
 ### 4. Figures
